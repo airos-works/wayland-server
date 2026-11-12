@@ -78,6 +78,13 @@ void HaikuShmPool::HandleCreateBuffer(uint32_t id, int32_t offset, int32_t width
 		wl_resource_post_error(ToResource(), HaikuShm::errorInvalidFormat, "unsupported format: %" PRIu32, format);
 		return;
 	}
+	// A pool whose memory could not be mapped has already said so
+	// (HandleResize/Remap posted the error); its buffers have nothing in
+	// them.
+	if (!fAreaRef.IsSet()) {
+		wl_resource_post_error(ToResource(), HaikuShm::errorInvalidFd, "buffer of a pool that is not mapped");
+		return;
+	}
 	buffer->fAreaRef = fAreaRef;
 	buffer->fBitmap.emplace(fAreaRef->Area(), offset, BRect(0, 0, width - 1, height - 1), 0, colorSpace, stride);
 	if (buffer->fBitmap.value().InitCheck() < B_OK) {
