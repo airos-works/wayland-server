@@ -19,6 +19,11 @@
 #include <Bitmap.h>
 #include <Region.h>
 #include <Cursor.h>
+#include <Screen.h>
+#include <OS.h>
+
+#include <algorithm>
+#include <vector>
 
 extern const struct wl_interface wl_compositor_interface;
 
@@ -111,6 +116,100 @@ void HaikuCompositor::HandleCreateRegion(uint32_t id)
 
 
 //#pragma mark - WaylandView
+
+//#pragma mark - FrameClock
+
+/*	Frame callbacks tell a client when to draw its next frame. They went out
+	from the windows' Pulse(), a 60 Hz timer that drifts against the
+	display, so presents paced by them (Vulkan's FIFO mode, GTK, Firefox)
+	now and then doubled or skipped a frame. Now a surface that commits with
+	frame callbacks has them sent at the display's next vertical blank, from
+	one thread for all surfaces. Without blanks (the display is off, or the
+	driver has none) it ticks at 60 Hz instead.
+	HAIWAY_FRAME_CLOCK=pulse goes back to Pulse().
+*/
+class FrameClock {
+public:
+	// with the server locked
+	static void Request(HaikuSurface *surface);
+	static void Forget(HaikuSurface *surface);
+	static bool Enabled();
+
+private:
+	static status_t Thread(void *);
+
+	static std::vector<HaikuSurface*> sPending;
+	static sem_id sSem;
+	static thread_id sThread;
+};
+
+std::vector<HaikuSurface*> FrameClock::sPending;
+sem_id FrameClock::sSem = -1;
+thread_id FrameClock::sThread = -1;
+
+
+bool FrameClock::Enabled()
+{
+	static const bool enabled = [] {
+		const char *value = getenv("HAIWAY_FRAME_CLOCK");
+		return value == NULL || strcmp(value, "pulse") != 0;
+	}();
+	return enabled;
+}
+
+
+void FrameClock::Request(HaikuSurface *surface)
+{
+	if (std::find(sPending.begin(), sPending.end(), surface) != sPending.end())
+		return;
+	sPending.push_back(surface);
+	if (sPending.size() > 1)
+		return;
+	if (sThread < 0) {
+		sSem = create_sem(0, "wayland frame clock");
+		sThread = spawn_thread(Thread, "wayland frame clock", B_DISPLAY_PRIORITY, NULL);
+		if (sSem < 0 || sThread < 0)
+			return;
+		resume_thread(sThread);
+	}
+	release_sem_etc(sSem, 1, B_DO_NOT_RESCHEDULE);
+}
+
+
+void FrameClock::Forget(HaikuSurface *surface)
+{
+	auto it = std::find(sPending.begin(), sPending.end(), surface);
+	if (it != sPending.end())
+		sPending.erase(it);
+}
+
+
+status_t FrameClock::Thread(void *)
+{
+	const bigtime_t kTick = 1000000 / 60;
+	BScreen screen(B_MAIN_SCREEN_ID);
+	bigtime_t nextTick = system_time();
+	for (;;) {
+		if (acquire_sem(sSem) != B_OK)
+			break;
+		if (screen.WaitForRetrace(50000) == B_OK) {
+			nextTick = system_time() + kTick;
+		} else {
+			// no blanks to be had: the old pace
+			nextTick = std::max(nextTick + kTick, system_time());
+			snooze_until(nextTick, B_SYSTEM_TIMEBASE);
+		}
+
+		std::vector<HaikuSurface*> surfaces;
+		gServerHandler.LockLooper();
+		surfaces.swap(sPending);
+		for (HaikuSurface *surface : surfaces)
+			surface->CallFrameCallbacks();
+		gServerHandler.UnlockLooper();
+	}
+	return B_OK;
+}
+
 
 class WaylandView: public BView {
 private:
@@ -272,7 +371,7 @@ void WaylandView::Draw(BRect dirty)
 
 void WaylandView::Pulse(void)
 {
-	if (fSurface && !fFramerateLimitDisabled)
+	if (fSurface && !fFramerateLimitDisabled && !FrameClock::Enabled())
 		fSurface->CallFrameCallbacks();
 }
 
@@ -298,6 +397,8 @@ HaikuSurface *HaikuSurface::Create(struct wl_client *client, uint32_t version, u
 
 HaikuSurface::~HaikuSurface()
 {
+	FrameClock::Forget(this);
+
 	HaikuSeatGlobal *seat = HaikuGetSeat(Client());
 	if (seat != NULL) {
 		seat->SetPointerFocus(this, false, BMessage());
@@ -515,6 +616,8 @@ void HaikuSurface::HandleCommit()
 	if (fHook.IsSet()) {
 		fHook->HandleCommit();
 	}
+	if (!fState.frameCallbacks.IsEmpty() && FrameClock::Enabled())
+		FrameClock::Request(this);
 }
 
 void HaikuSurface::HandleSetBufferTransform(int32_t transform)
