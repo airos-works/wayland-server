@@ -17,7 +17,10 @@
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
 #include <xdg-shell-protocol.h>
+#include <dlfcn.h>
+#include <pthread.h>
 #include <stdio.h>
+#include <map>
 #include <new>
 
 #include <Application.h>
@@ -114,8 +117,48 @@ void Application::MessageReceived(BMessage *msg)
 
 _EXPORT uint32 wl_ips_version = 2;
 
+// A client's events go to its display (libwayland-client) through
+// ips_enqueue(): once the client has disconnected (wl_ips_client_disconnected,
+// from wl_display_disconnect() before it frees the display), they are dropped.
+// Requests it sent before are still dispatched by the "wayland" looper after
+// that, and the events they make would otherwise land in freed memory (vkcube
+// crashed at its exit in display_enqueue()).
+struct IpsClient {
+	void *display;
+	client_enqueue_proc enqueue;
+	struct wl_client *client;
+	bool connected;
+};
+
+static pthread_mutex_t sClientsLock = PTHREAD_MUTEX_INITIALIZER;
+static std::map<struct wl_client*, IpsClient*> sClients;
+
+
+static int ips_enqueue(void *data, struct wl_closure *closure)
+{
+	IpsClient *ipsClient = (IpsClient*)data;
+	pthread_mutex_lock(&sClientsLock);
+	int result = 0;
+	if (ipsClient->connected)
+		result = ipsClient->enqueue(ipsClient->display, closure);
+		// else the closure is leaked: it is libwayland's, and few
+	pthread_mutex_unlock(&sClientsLock);
+	return result;
+}
+
+
 extern "C" _EXPORT int wl_ips_client_connected(void **clientOut, void *clientDisplay, client_enqueue_proc display_enqueue)
 {
+	// libwayland-client dlclose()s this library in wl_display_disconnect(),
+	// but what it made stays in the team: the application, the "wayland"
+	// looper and their handlers, whose code and vtables would then be
+	// unmapped. The next message to them, or anything that looks at the
+	// team's loopers (the accessibility bridge's dynamic_cast), crashed the
+	// team (vulkaninfo, which connects and disconnects at once). One more
+	// reference of our own keeps the library loaded for the team's life.
+	static void *sSelf = dlopen("wayland-server-inproc.so", 0);
+	(void)sSelf;
+
 	if (gServerHandler.Looper() == NULL) {
 		gWaylandLooper = new BLooper("wayland", B_DISPLAY_PRIORITY);
 		gWaylandLooper->AddHandler(&gServerHandler);
@@ -163,8 +206,19 @@ extern "C" _EXPORT int wl_ips_client_connected(void **clientOut, void *clientDis
 		Assert(HaikuServerDecorationManagerGlobal::Create(sDisplay) != NULL);
 	}
 	fprintf(stderr, "display: %p\n", sDisplay);
-	struct wl_client *client = wl_client_create_ips(sDisplay, clientDisplay, display_enqueue);
+	IpsClient *ipsClient = new(std::nothrow) IpsClient{clientDisplay, display_enqueue, NULL, true};
+	if (ipsClient == NULL)
+		return -1;
+	struct wl_client *client = wl_client_create_ips(sDisplay, ipsClient, ips_enqueue);
 	fprintf(stderr, "client: %p\n", client);
+	if (client == NULL) {
+		delete ipsClient;
+		return -1;
+	}
+	ipsClient->client = client;
+	pthread_mutex_lock(&sClientsLock);
+	sClients[client] = ipsClient;
+	pthread_mutex_unlock(&sClientsLock);
 	static_cast<Application*>(be_app)->AddClient(client);
 
 	*clientOut = client;
@@ -178,7 +232,17 @@ extern "C" _EXPORT int wl_ips_client_connected(void **clientOut, void *clientDis
 
 extern "C" _EXPORT void wl_ips_client_disconnected(void *client)
 {
-	// TODO: implement
+	// Called by libwayland-client's wl_display_disconnect() (air/OS) before it
+	// frees the display: nothing goes to it from now on. The wl_client stays
+	// (wl_client_destroy() does not know in-process clients): its windows
+	// are its requests' to close, and the team usually ends.
+	pthread_mutex_lock(&sClientsLock);
+	auto it = sClients.find((struct wl_client*)client);
+	if (it != sClients.end()) {
+		it->second->connected = false;
+		sClients.erase(it);
+	}
+	pthread_mutex_unlock(&sClientsLock);
 }
 
 
