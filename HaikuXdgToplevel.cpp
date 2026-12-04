@@ -5,6 +5,7 @@
 #include "HaikuSeat.h"
 #include "HaikuServerDecoration.h"
 #include "WaylandEnv.h"
+#include "HaikuDirectPresent.h"
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
 #include <xdg-shell-protocol.h>
@@ -12,6 +13,7 @@
 #include "AppKitPtrs.h"
 
 #include <Window.h>
+#include <DirectWindow.h>
 #include <Screen.h>
 #include "HaikuOutput.h"
 
@@ -21,18 +23,16 @@
 static void Assert(bool cond) {if (!cond) abort();}
 
 
-class WaylandWindow: public BWindow, public WaylandServerWindowMark {
-private:
-	friend class HaikuXdgToplevel;
-	HaikuXdgToplevel *fToplevel;
-
-	void UpdateRefreshRate();
-
+/*	A toplevel's window: an ordinary BWindow, or where clients may put frames
+	into the screen themselves (HaikuDirectPresent::WindowsEnabled()) a
+	BDirectWindow, the same otherwise. */
+template<class Base>
+class WaylandWindowT: public Base, public WaylandWindow {
 public:
-	WaylandWindow(HaikuXdgToplevel *toplevel, BRect frame, const char* title, window_look look, window_feel feel, uint32 flags, uint32 workspace = B_CURRENT_WORKSPACE);
-	virtual ~WaylandWindow() = default;
+	WaylandWindowT(HaikuXdgToplevel *toplevel, BRect frame, const char* title, window_look look, window_feel feel, uint32 flags, uint32 workspace = B_CURRENT_WORKSPACE);
+	virtual ~WaylandWindowT() = default;
 
-	HaikuXdgToplevel *Toplevel() {return fToplevel;}
+	BWindow *Window() final {return this;}
 
 	bool QuitRequested() final;
 	void WindowActivated(bool isActive) final;
@@ -40,15 +40,34 @@ public:
 	void FrameResized(float newWidth, float newHeight) final;
 	void ScreenChanged(BRect frame, color_space mode) final;
 	void DispatchMessage(BMessage *msg, BHandler *target) final;
+
+private:
+	void UpdateRefreshRate();
 };
 
-WaylandWindow::WaylandWindow(HaikuXdgToplevel *toplevel, BRect frame, const char* title, window_look look, window_feel feel, uint32 flags, uint32 workspace):
-	BWindow(frame, title, look, feel, flags, workspace),
-	fToplevel(toplevel)
+
+class WaylandDirectWindow: public WaylandWindowT<BDirectWindow> {
+public:
+	WaylandDirectWindow(HaikuXdgToplevel *toplevel, BRect frame, const char* title, window_look look, window_feel feel, uint32 flags, uint32 workspace = B_CURRENT_WORKSPACE);
+	virtual ~WaylandDirectWindow();
+
+	HaikuDirectPresent *DirectPresent() final {return fDirect;}
+	void DirectConnected(direct_buffer_info *info) final;
+
+private:
+	HaikuDirectPresent *fDirect;
+};
+
+
+template<class Base>
+WaylandWindowT<Base>::WaylandWindowT(HaikuXdgToplevel *toplevel, BRect frame, const char* title, window_look look, window_feel feel, uint32 flags, uint32 workspace):
+	Base(frame, title, look, feel, flags, workspace)
 {
+	fToplevel = toplevel;
 }
 
-bool WaylandWindow::QuitRequested()
+template<class Base>
+bool WaylandWindowT<Base>::QuitRequested()
 {
 	WaylandEnv vlEnv(this);
 	if (fToplevel == NULL)
@@ -57,7 +76,8 @@ bool WaylandWindow::QuitRequested()
 	return false;
 }
 
-void WaylandWindow::WindowActivated(bool isActive)
+template<class Base>
+void WaylandWindowT<Base>::WindowActivated(bool isActive)
 {
 	WaylandEnv vlEnv(this);
 	if (isActive != fToplevel->fState.activated) {
@@ -70,19 +90,22 @@ void WaylandWindow::WindowActivated(bool isActive)
 		UpdateRefreshRate();
 }
 
-void WaylandWindow::WorkspacesChanged(uint32 oldWorkspace, uint32 newWorkspace)
+template<class Base>
+void WaylandWindowT<Base>::WorkspacesChanged(uint32 oldWorkspace, uint32 newWorkspace)
 {
 	UpdateRefreshRate();
 }
 
-void WaylandWindow::ScreenChanged(BRect frame, color_space mode)
+template<class Base>
+void WaylandWindowT<Base>::ScreenChanged(BRect frame, color_space mode)
 {
 	// the resolution or the scale of the desktop changed
 	WaylandEnv vlEnv(this);
 	HaikuOutputsUpdate();
 }
 
-void WaylandWindow::FrameResized(float newWidth, float newHeight)
+template<class Base>
+void WaylandWindowT<Base>::FrameResized(float newWidth, float newHeight)
 {
 	WaylandEnv vlEnv(this);
 
@@ -106,7 +129,8 @@ void WaylandWindow::FrameResized(float newWidth, float newHeight)
 	fToplevel->XdgSurface()->SendConfigure(fToplevel->fResizeSerial);
 }
 
-void WaylandWindow::DispatchMessage(BMessage *msg, BHandler *target)
+template<class Base>
+void WaylandWindowT<Base>::DispatchMessage(BMessage *msg, BHandler *target)
 {
 	switch (msg->what) {
 	case B_KEY_UP:
@@ -119,13 +143,13 @@ void WaylandWindow::DispatchMessage(BMessage *msg, BHandler *target)
 			if (msg->FindInt32("key", &key) == B_OK) {
 				msg->FindInt32("modifiers", (int32*)&modifiers);
 				if (key == 0x0e) { // Print Screen
-					BWindow::DispatchMessage(msg, target);
+					Base::DispatchMessage(msg, target);
 					return;
 				}
 				if (modifiers & B_CONTROL_KEY) {
 					switch (key) {
 						case 0x26: // Command + Tab
-							BWindow::DispatchMessage(msg, target);
+							Base::DispatchMessage(msg, target);
 							return;
 					}
 				}
@@ -134,10 +158,11 @@ void WaylandWindow::DispatchMessage(BMessage *msg, BHandler *target)
 			return;
 		}
 	}
-	BWindow::DispatchMessage(msg, target);
+	Base::DispatchMessage(msg, target);
 }
 
-void WaylandWindow::UpdateRefreshRate()
+template<class Base>
+void WaylandWindowT<Base>::UpdateRefreshRate()
 {
 	float rate = 60.0;
 
@@ -150,7 +175,40 @@ void WaylandWindow::UpdateRefreshRate()
 			rate = std::clamp(screenrate, 25.0f, 144.0f);
 	}
 
-	SetPulseRate(1000000 / rate);
+	Base::SetPulseRate(1000000 / rate);
+}
+
+
+// On a desktop drawn at a higher density a direct window is only connected
+// when it asks for the frame buffer's own pixels (B_DIRECT_DEVICE_PIXELS);
+// frames are enlarged on their way into the screen.
+WaylandDirectWindow::WaylandDirectWindow(HaikuXdgToplevel *toplevel, BRect frame, const char* title, window_look look, window_feel feel, uint32 flags, uint32 workspace):
+	WaylandWindowT<BDirectWindow>(toplevel, frame, title, look, feel, flags | B_DIRECT_DEVICE_PIXELS, workspace),
+	fDirect(new HaikuDirectPresent(this))
+{
+}
+
+WaylandDirectWindow::~WaylandDirectWindow()
+{
+	// DirectConnected() is not called on a window half taken down: the
+	// connection ends first (B_DIRECT_STOP), then the present goes
+	if (!IsHidden())
+		Hide();
+	Sync();
+	delete fDirect;
+	fDirect = NULL;
+}
+
+void WaylandDirectWindow::DirectConnected(direct_buffer_info *info)
+{
+	if (fDirect != NULL)
+		fDirect->Connected(info);
+}
+
+
+bool IsDirectWaylandWindow(BWindow *window)
+{
+	return dynamic_cast<WaylandDirectWindow*>(window) != NULL;
 }
 
 
@@ -180,20 +238,20 @@ void HaikuXdgToplevel::HandleSetParent(struct wl_resource *_parent)
 	HaikuXdgToplevel *parent = HaikuXdgToplevel::FromResource(_parent);
 	if (parent == NULL) {
 		if (XdgSurface()->fRoot != XdgSurface()) {
-			fWindow->RemoveFromSubset(XdgSurface()->fRoot->Window());
-			fWindow->SetFeel(B_NORMAL_WINDOW_FEEL);
+			Window()->RemoveFromSubset(XdgSurface()->fRoot->Window());
+			Window()->SetFeel(B_NORMAL_WINDOW_FEEL);
 			XdgSurface()->fRoot = XdgSurface();
 		}
 	} else {
 		XdgSurface()->fRoot = parent->XdgSurface()->fRoot;
-		fWindow->SetFeel(B_FLOATING_SUBSET_WINDOW_FEEL);
-		fWindow->AddToSubset(parent->XdgSurface()->fRoot->Window());
+		Window()->SetFeel(B_FLOATING_SUBSET_WINDOW_FEEL);
+		Window()->AddToSubset(parent->XdgSurface()->fRoot->Window());
 	}
 }
 
 void HaikuXdgToplevel::HandleSetTitle(const char *title)
 {
-	fWindow->SetTitle(title);
+	Window()->SetTitle(title);
 }
 
 void HaikuXdgToplevel::HandleSetAppId(const char *app_id)
@@ -243,10 +301,10 @@ void HaikuXdgToplevel::HandleSetFullscreen(struct wl_resource *output)
 	if (fState.fullscreen) return;
 	fState.fullscreen = true;
 	fSizeChanged = true;
-	fSavedPos = fWindow->Frame();
-	BRect screenFrame = BScreen(fWindow).Frame();
-	fWindow->MoveTo(screenFrame.LeftTop());
-	fWindow->ResizeTo(screenFrame.Width(), screenFrame.Height());
+	fSavedPos = Window()->Frame();
+	BRect screenFrame = BScreen(Window()).Frame();
+	Window()->MoveTo(screenFrame.LeftTop());
+	Window()->ResizeTo(screenFrame.Width(), screenFrame.Height());
 	fWidth = (int32_t)screenFrame.Width() + 1;
 	fHeight = (int32_t)screenFrame.Height() + 1;
 	DoSendConfigure();
@@ -258,8 +316,8 @@ void HaikuXdgToplevel::HandleUnsetFullscreen()
 	if (!fState.fullscreen) return;
 	fState.fullscreen = false;
 	fSizeChanged = true;
-	fWindow->MoveTo(fSavedPos.LeftTop());
-	fWindow->ResizeTo(fSavedPos.Width(), fSavedPos.Height());
+	Window()->MoveTo(fSavedPos.LeftTop());
+	Window()->ResizeTo(fSavedPos.Width(), fSavedPos.Height());
 	fWidth = (int32_t)fSavedPos.Width() + 1;
 	fHeight = (int32_t)fSavedPos.Height() + 1;
 	DoSendConfigure();
@@ -283,19 +341,24 @@ HaikuXdgToplevel *HaikuXdgToplevel::Create(HaikuXdgSurface *xdgSurface, uint32_t
 	}
 
 	xdgToplevel->fXdgSurface = xdgSurface;
-	xdgToplevel->fWindow = new WaylandWindow(xdgToplevel, BRect(), "", B_NO_BORDER_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL, 0);
-	xdgSurface->fSurface->AttachWindow(xdgToplevel->fWindow);
+	if (HaikuDirectPresent::WindowsEnabled())
+		xdgToplevel->fWindow = new WaylandDirectWindow(xdgToplevel, BRect(), "", B_NO_BORDER_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL, 0);
+	else
+		xdgToplevel->fWindow = new WaylandWindowT<BWindow>(xdgToplevel, BRect(), "", B_NO_BORDER_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL, 0);
+	xdgSurface->fSurface->AttachWindow(xdgToplevel->fWindow->Window());
+	xdgSurface->fSurface->SetDirectPresent(xdgToplevel->fWindow->DirectPresent());
 
 	return xdgToplevel;
 }
 
 HaikuXdgToplevel::~HaikuXdgToplevel()
 {
+	fXdgSurface->Surface()->SetDirectPresent(NULL);
 	fXdgSurface->Surface()->Detach();
 
 	if (fWindow != NULL) {
 		fWindow->fToplevel = NULL;
-		fWindow->PostMessage(B_QUIT_REQUESTED);
+		fWindow->Window()->PostMessage(B_QUIT_REQUESTED);
 		//fWindow->Lock();
 		//fWindow->Quit();
 		fWindow = NULL;

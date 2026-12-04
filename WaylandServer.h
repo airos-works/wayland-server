@@ -33,3 +33,7 @@ public:
 bool WaylandServerExiting();
 // Whether a window is one of the server's (toplevel or popup).
 bool IsServerWindow(BWindow *window);
+
+struct wl_client;
+// The client whose libwayland-client display is display, or NULL.
+struct wl_client *WaylandClientForDisplay(void *display);

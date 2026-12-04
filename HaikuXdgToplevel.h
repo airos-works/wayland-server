@@ -1,17 +1,30 @@
 #pragma once
 #include "XdgShell.h"
 #include <Rect.h>
+#include "WaylandServer.h"
 
 
 struct HaikuXdgSurface;
-class WaylandWindow;
+class HaikuXdgToplevel;
+class HaikuDirectPresent;
 class BWindow;
+
+// What a toplevel's window (HaikuXdgToplevel.cpp) is to the server.
+class WaylandWindow: public WaylandServerWindowMark {
+public:
+	HaikuXdgToplevel *fToplevel{};
+
+	virtual BWindow *Window() = 0;
+	virtual HaikuDirectPresent *DirectPresent() {return NULL;}
+	HaikuXdgToplevel *Toplevel() {return fToplevel;}
+};
 
 class HaikuXdgToplevel: public XdgToplevel {
 private:
 	friend class HaikuSurface;
 	friend class HaikuXdgSurface;
 	friend class WaylandWindow;
+	template<class Base> friend class WaylandWindowT;
 	friend class XdgSurfaceHook;
 
 	HaikuXdgSurface *fXdgSurface{};
@@ -41,7 +54,7 @@ public:
 	static HaikuXdgToplevel *FromResource(struct wl_resource *resource) {return (HaikuXdgToplevel*)WlResource::FromResource(resource);}
 
 	HaikuXdgSurface *XdgSurface() {return fXdgSurface;}
-	BWindow *Window() {return (BWindow*)fWindow;}
+	BWindow *Window() {return fWindow != NULL ? fWindow->Window() : NULL;}
 	void MinSize(int32_t &width, int32_t &height) {width = fMinWidth; height = fMinHeight;}
 	void MaxSize(int32_t &width, int32_t &height) {width = fMaxWidth; height = fMaxHeight;}
 	void DoSendConfigure();

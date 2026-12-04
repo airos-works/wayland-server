@@ -1,6 +1,7 @@
 #include "HaikuCompositor.h"
 #include "HaikuSubcompositor.h"
 #include "HaikuShm.h"
+#include "HaikuDirectPresent.h"
 #include "HaikuXdgSurface.h"
 #include "HaikuXdgToplevel.h"
 #include "HaikuXdgPopup.h"
@@ -398,6 +399,7 @@ HaikuSurface *HaikuSurface::Create(struct wl_client *client, uint32_t version, u
 HaikuSurface::~HaikuSurface()
 {
 	FrameClock::Forget(this);
+	SetDirectPresent(NULL);
 
 	HaikuSeatGlobal *seat = HaikuGetSeat(Client());
 	if (seat != NULL) {
@@ -604,6 +606,10 @@ void HaikuSurface::HandleCommit()
 		}
 	}
 
+	// A frame a client's GPU put into the screen itself (a direct window,
+	// haiku_wl_direct.h) is not drawn again: its buffer holds the same
+	// frame, drawn when the window system asks (an uncovered window).
+	const bool presentedDirectly = fDirect != NULL && fDirect->PresentedDirectly();
 	if (View() != NULL && View()->Window() != NULL) {
 		auto viewLocked = AppKitPtrs::LockedPtr(View());
 		if (fSubsurface != NULL) {
@@ -611,14 +617,55 @@ void HaikuSurface::HandleCommit()
 		}
 		BSize size = Size();
 		viewLocked->ResizeTo(size.width, size.height);
-		Invalidate();
+		if (presentedDirectly)
+			fDirty.MakeEmpty();
+		else
+			Invalidate();
 	}
 	if (fHook.IsSet()) {
 		fHook->HandleCommit();
 	}
+	if (fDirect != NULL)
+		_UpdateDirectPresent();
 	if (!fState.frameCallbacks.IsEmpty() && FrameClock::Enabled())
 		FrameClock::Request(this);
 }
+
+void HaikuSurface::SetDirectPresent(HaikuDirectPresent *direct)
+{
+	if (fDirect != NULL && fDirect != direct)
+		fDirect->SurfaceGone();
+	fDirect = direct;
+}
+
+
+/*	After a commit of the root surface of a direct window: where its view is
+	in the window, and whether a client's frames can go into the screen as
+	they are (opaque, one to one, nothing on top of them). */
+void HaikuSurface::_UpdateDirectPresent()
+{
+	BBitmap *bitmap = Bitmap();
+	if (fView == NULL || fView->Window() == NULL || bitmap == NULL) {
+		fDirect->SurfaceGone();
+		return;
+	}
+	const bool eligible = bitmap->ColorSpace() == B_RGB32
+		&& BufferScale() == 1
+		&& fState.transform == WlOutput::transformNormal
+		&& !fState.viewportSrc.IsValid() && !fState.viewportDst.IsValid()
+		&& fSurfaceList.IsEmpty();
+	BRect frame;
+	{
+		auto viewLocked = AppKitPtrs::LockedPtr(fView);
+		frame = viewLocked->Bounds();
+		for (BView *view = fView; view != NULL; view = view->Parent())
+			view->ConvertToParent(&frame);
+	}
+	fDirect->SurfaceCommitted(frame, eligible,
+		(uint32)bitmap->Bounds().IntegerWidth() + 1,
+		(uint32)bitmap->Bounds().IntegerHeight() + 1);
+}
+
 
 void HaikuSurface::HandleSetBufferTransform(int32_t transform)
 {

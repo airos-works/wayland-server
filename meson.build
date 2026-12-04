@@ -33,6 +33,7 @@ protocols = {
 	'activation-v1': wl_protocol_dir / 'staging/xdg-activation/xdg-activation-v1.xml',
 	'text-input-unstable-v3': wl_protocol_dir / 'unstable/text-input/text-input-unstable-v3.xml',
 	'server-decoration': 'protocols/server-decoration.xml',
+	'haiku-shm-area-v1': 'protocols/haiku-shm-area-v1.xml',
 }
 
 wl_files = []
@@ -77,6 +78,7 @@ protocols_cpp = {
 	'XdgActivationV1': wl_protocol_dir / 'staging/xdg-activation/xdg-activation-v1.xml',
 	'TextInputUnstableV3': wl_protocol_dir / 'unstable/text-input/text-input-unstable-v3.xml',
 	'ServerDecoration': 'protocols/server-decoration.xml',
+	'HaikuShmAreaV1': 'protocols/haiku-shm-area-v1.xml',
 }
 
 foreach name, path : protocols_cpp
@@ -104,6 +106,7 @@ shared_library('wayland-server-inproc',
 		'WlResource.cpp',
 		'WlGlobal.cpp',
 		'HaikuShm.cpp',
+		'HaikuDirectPresent.cpp',
 		'HaikuCompositor.cpp',
 		'HaikuSubcompositor.cpp',
 		'HaikuViewporter.cpp',
@@ -129,8 +132,12 @@ shared_library('wayland-server-inproc',
 	],
 	dependencies: [
 		cpp.find_library('be'),
+		cpp.find_library('game'),
 		wlserverdep,
 	],
 	gnu_symbol_visibility: 'hidden',
 	install : true
 )
+
+install_headers('haiku_wl_direct.h')
+install_data('protocols/haiku-shm-area-v1.xml', install_dir: get_option('datadir') / 'wayland-server-inproc')

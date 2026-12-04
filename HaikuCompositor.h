@@ -12,6 +12,7 @@
 
 class HaikuXdgSurface;
 class HaikuServerDecoration;
+class HaikuDirectPresent;
 class WaylandView;
 class BBitmap;
 class BWindow;
@@ -107,6 +108,8 @@ private:
 	HaikuXdgSurface *fXdgSurface{};
 	HaikuServerDecoration *fServerDecoration{};
 	HaikuSubsurface *fSubsurface{};
+	// the direct window this surface is the root of (haiku_wl_direct.h)
+	HaikuDirectPresent *fDirect{};
 
 	HaikuSubsurface::SurfaceList fSurfaceList;
 
@@ -124,6 +127,13 @@ public:
 	HaikuXdgSurface *XdgSurface() {return fXdgSurface;}
 	HaikuSubsurface *Subsurface() {return fSubsurface;}
 	HaikuServerDecoration *ServerDecoration() {return fServerDecoration;}
+	HaikuDirectPresent *DirectPresent() {return fDirect;}
+	void SetDirectPresent(HaikuDirectPresent *direct);
+
+private:
+	void _UpdateDirectPresent();
+
+public:
 	HaikuSubsurface::SurfaceList &SurfaceList() {return fSurfaceList;}
 	void AttachWindow(BWindow *window);
 	void AttachView(BView *view);

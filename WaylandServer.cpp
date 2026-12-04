@@ -277,6 +277,7 @@ extern "C" _EXPORT int wl_ips_client_connected(void **clientOut, void *clientDis
 		HaikuSeatGlobal *seat {};
 
 		Assert(HaikuShmGlobal::Create(sDisplay) != NULL);
+		Assert(HaikuAreaShmGlobal::Create(sDisplay) != NULL);
 		Assert(HaikuCompositorGlobal::Create(sDisplay) != NULL);
 		Assert(HaikuSubcompositorGlobal::Create(sDisplay) != NULL);
 		Assert(HaikuViewporterGlobal::Create(sDisplay) != NULL);
@@ -311,6 +312,23 @@ extern "C" _EXPORT int wl_ips_client_connected(void **clientOut, void *clientDis
 	wl_display_destroy(display);
 */
 }
+
+// The client whose libwayland-client display is display (the server
+// locked), for haiku_wl_direct_api(): NULL once it disconnected.
+struct wl_client *WaylandClientForDisplay(void *display)
+{
+	pthread_mutex_lock(&sClientsLock);
+	struct wl_client *client = NULL;
+	for (auto &entry: sClients) {
+		if (entry.second->display == display && entry.second->connected) {
+			client = entry.first;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&sClientsLock);
+	return client;
+}
+
 
 extern "C" _EXPORT void wl_ips_client_disconnected(void *client)
 {
