@@ -18,6 +18,7 @@
 #include <wayland-server-protocol.h>
 #include <xdg-shell-protocol.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -137,6 +138,7 @@ void Application::MessageReceived(BMessage *msg)
 
 static bool sOwnApplication = false;
 static bool sExiting = false;
+static bool sFrozen = false;
 
 
 bool WaylandServerExiting()
@@ -162,6 +164,7 @@ static void FreezeAtExit()
 		fprintf(stderr, "wayland-server: at exit: the server stays unlocked\n");
 		return;
 	}
+	sFrozen = true;
 
 	// the windows of the server: their threads stop at their next message
 	if (be_app != NULL) {
@@ -349,6 +352,16 @@ extern "C" _EXPORT void wl_ips_client_disconnected(void *client)
 extern "C" _EXPORT int wl_ips_closure_send(void *clientIn, struct wl_closure *closure)
 {
 	struct wl_client *client = (struct wl_client*)clientIn;
+
+	// While the program exits the server stands still (FreezeAtExit()): a
+	// request sent then (a destructor's roundtrip) would never be answered,
+	// and its sender would wait forever. It fails instead, as with a
+	// compositor that went away: libwayland-client marks the display broken
+	// and the wait returns.
+	if (sFrozen) {
+		errno = EPIPE;
+		return -1;
+	}
 
 	if (true) {
 		BMessage msg(ServerHandler::closureSendMsg);
