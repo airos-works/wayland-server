@@ -105,7 +105,7 @@ void HaikuShmPool::CloneArea(area_id area, size_t offset, int32_t size)
 		wl_resource_post_error(ToResource(), HaikuShmAreaV1::errorInvalidArea, "area %" B_PRId32 " cannot hold %" PRId32 " bytes at %zu", area, size, offset);
 		return;
 	}
-	AreaDeleter clone(clone_area("wl_shm area", &fAddress, B_ANY_ADDRESS,
+	AreaDeleter clone(clone_area("wl_shm", &fAddress, B_ANY_ADDRESS,
 		B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA, area));
 	if (!clone.IsSet()) {
 		wl_resource_post_error(ToResource(), HaikuShmAreaV1::errorInvalidArea, "failed to clone area %" B_PRId32 ": %s", area, strerror(clone.Get()));
