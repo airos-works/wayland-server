@@ -3,6 +3,7 @@
 #include "WaylandServer.h"
 #include <semaphore.h>
 #include <Looper.h>
+#include <OS.h>
 
 
 class WaylandEnv {
@@ -31,7 +32,14 @@ public:
 	inline ~WaylandEnv()
 	{
 		gServerHandler.UnlockLooper();
-		fHandler->LockLooper();
+		if (!fHandler->LockLooper() && WaylandServerExiting()) {
+			// The program is exiting and libbe forgets its loopers: going
+			// back to the dispatch loop unlocked ends in its Unlock() calling
+			// debugger() (airos-works/haiku#291). This thread has done its
+			// part; it waits for the team to end.
+			for (;;)
+				suspend_thread(find_thread(NULL));
+		}
 
 		if (fPointer != NULL) {
 			*fPointer = NULL;

@@ -9,7 +9,7 @@
 #include <Screen.h>
 
 
-class WaylandPopupWindow: public BWindow {
+class WaylandPopupWindow: public BWindow, public WaylandServerWindowMark {
 private:
 	friend class HaikuXdgPopup;
 	HaikuXdgPopup *fPopup;
@@ -36,6 +36,7 @@ bool WaylandPopupWindow::QuitRequested()
 	WaylandEnv vlEnv(this);
 	if (fPopup != NULL)
 		fPopup->SendPopupDone();
+	WaylandWindowQuitting();
 	return true;
 }
 

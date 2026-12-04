@@ -317,7 +317,7 @@ void HaikuSeatGlobal::SetPointerFocus(HaikuSurface *surface, const BMessage &msg
 			for (HaikuPointer *pointer = fPointerIfaces.First(); pointer != NULL; pointer = fPointerIfaces.GetNext(pointer)) {
 				if (pointer->Client() != fPointerFocus->Client()) continue;
 				pointer->SendLeave(NextSerial(), fPointerFocus->ToResource());
-				pointer->SendFrame();
+				if (pointer->Version() >= 5) pointer->SendFrame();
 			}
 			break;
 		case trackDrag:
@@ -345,7 +345,7 @@ void HaikuSeatGlobal::SetPointerFocus(HaikuSurface *surface, const BMessage &msg
 			for (HaikuPointer *pointer = fPointerIfaces.First(); pointer != NULL; pointer = fPointerIfaces.GetNext(pointer)) {
 				if (pointer->Client() != surface->Client()) continue;
 				pointer->SendEnter(NextSerial(), surface->ToResource(), wl_fixed_from_double(where.x), wl_fixed_from_double(where.y));
-				pointer->SendFrame();
+				if (pointer->Version() >= 5) pointer->SendFrame();
 			}
 			break;
 			case trackDrag: {
@@ -506,22 +506,22 @@ bool HaikuSeatGlobal::MessageReceived(HaikuSurface *surface, BMessage *msg)
 			if (dx != 0) {
 				for (HaikuPointer *pointer = fPointerIfaces.First(); pointer != NULL; pointer = fPointerIfaces.GetNext(pointer)) {
 					if (pointer->Client() != fPointerFocus->Client()) continue;
-					pointer->SendAxisSource(WlPointer::axisSourceWheel);
+					if (pointer->Version() >= 5) pointer->SendAxisSource(WlPointer::axisSourceWheel);
 					pointer->SendAxis(when/1000, WlPointer::axisHorizontalScroll, wl_fixed_from_double(dx*10.0));
-					pointer->SendAxisDiscrete(WlPointer::axisHorizontalScroll, dx);
+					if (pointer->Version() >= 5) pointer->SendAxisDiscrete(WlPointer::axisHorizontalScroll, dx);
 				}
 			}
 			if (dy != 0) {
 				for (HaikuPointer *pointer = fPointerIfaces.First(); pointer != NULL; pointer = fPointerIfaces.GetNext(pointer)) {
 					if (pointer->Client() != fPointerFocus->Client()) continue;
-					pointer->SendAxisSource(WlPointer::axisSourceWheel);
+					if (pointer->Version() >= 5) pointer->SendAxisSource(WlPointer::axisSourceWheel);
 					pointer->SendAxis(when/1000, WlPointer::axisVerticalScroll, wl_fixed_from_double(dy*10.0));
-					pointer->SendAxisDiscrete(WlPointer::axisVerticalScroll, dy);
+					if (pointer->Version() >= 5) pointer->SendAxisDiscrete(WlPointer::axisVerticalScroll, dy);
 				}
 			}
 			for (HaikuPointer *pointer = fPointerIfaces.First(); pointer != NULL; pointer = fPointerIfaces.GetNext(pointer)) {
 				if (pointer->Client() != fPointerFocus->Client()) continue;
-				pointer->SendFrame();
+				if (pointer->Version() >= 5) pointer->SendFrame();
 			}
 			return true;
 		}
@@ -554,7 +554,7 @@ bool HaikuSeatGlobal::MessageReceived(HaikuSurface *surface, BMessage *msg)
 					}
 					for (HaikuPointer *pointer = fPointerIfaces.First(); pointer != NULL; pointer = fPointerIfaces.GetNext(pointer)) {
 						if (pointer->Client() != fPointerFocus->Client()) continue;
-						pointer->SendFrame();
+						if (pointer->Version() >= 5) pointer->SendFrame();
 					}
 					break;
 				}
@@ -582,7 +582,7 @@ bool HaikuSeatGlobal::MessageReceived(HaikuSurface *surface, BMessage *msg)
 					}
 					for (HaikuPointer *pointer = fPointerIfaces.First(); pointer != NULL; pointer = fPointerIfaces.GetNext(pointer)) {
 						if (pointer->Client() != fPointerFocus->Client()) continue;
-						pointer->SendFrame();
+						if (pointer->Version() >= 5) pointer->SendFrame();
 					}
 					break;
 				}
@@ -609,7 +609,7 @@ bool HaikuSeatGlobal::MessageReceived(HaikuSurface *surface, BMessage *msg)
 					for (HaikuPointer *pointer = fPointerIfaces.First(); pointer != NULL; pointer = fPointerIfaces.GetNext(pointer)) {
 						if (pointer->Client() != fPointerFocus->Client()) continue;
 						pointer->SendMotion(when / 1000, wl_fixed_from_double(where.x), wl_fixed_from_double(where.y));
-						pointer->SendFrame();
+						if (pointer->Version() >= 5) pointer->SendFrame();
 					}
 					break;
 				}

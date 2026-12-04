@@ -18,12 +18,16 @@
 #include <wayland-server-protocol.h>
 #include <xdg-shell-protocol.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <map>
+#include <vector>
 #include <new>
 
 #include <Application.h>
+#include <Window.h>
 #include <String.h>
 #include <File.h>
 #include <OS.h>
@@ -113,6 +117,128 @@ void Application::MessageReceived(BMessage *msg)
 }
 
 
+//#pragma mark - exit
+
+/*	The server's loopers (the "wayland" looper, the windows, the application
+	looper when the server made it) live as long as the team: nothing quits
+	them, as a program that uses Wayland has no BApplication of its own to
+	end. When the program calls exit(), its main thread runs the destructors
+	of the libraries, libbe's among them (its list of loopers, its tokens,
+	its message ports), while those loopers go on taking messages: a looper
+	that wakes up then cannot lock itself and dispatches unlocked
+	("looper must be locked before proceeding", airos-works/haiku#291: 1 in
+	43 vkcube exits on the M1).
+
+	The first connection registers FreezeAtExit() with atexit(); it runs
+	before the destructors of the libraries loaded before it (libbe, this
+	one) and holds the server and its windows locked from then on, so that
+	none of their threads dispatches anything again: each waits for its lock
+	until the team is gone. Locks are taken with time limits (the order is
+	the one the server takes them in: the server, then a window), so a
+	thread that does not let go only leaves things as they were. */
+
+static bool sOwnApplication = false;
+static bool sExiting = false;
+static bool sFrozen = false;
+
+
+bool WaylandServerExiting()
+{
+	return sExiting;
+}
+
+
+// The threads of the server's windows that are quitting: a window takes a
+// while to go (a direct window waits for app_server to end its connection),
+// and it has to be gone before libbe's statics are.
+static pthread_mutex_t sQuittingLock = PTHREAD_MUTEX_INITIALIZER;
+static std::vector<thread_id> sQuittingThreads;
+
+
+void WaylandWindowQuitting()
+{
+	pthread_mutex_lock(&sQuittingLock);
+	// those gone already are of no interest (thread IDs are not reused)
+	for (size_t i = 0; i < sQuittingThreads.size();) {
+		thread_info info;
+		if (get_thread_info(sQuittingThreads[i], &info) != B_OK)
+			sQuittingThreads.erase(sQuittingThreads.begin() + i);
+		else
+			i++;
+	}
+	sQuittingThreads.push_back(find_thread(NULL));
+	pthread_mutex_unlock(&sQuittingLock);
+}
+
+
+bool IsServerWindow(BWindow *window)
+{
+	return dynamic_cast<WaylandServerWindowMark*>(window) != NULL;
+}
+
+
+static void FreezeAtExit()
+{
+	sExiting = true;
+	if (gWaylandLooper == NULL)
+		return;
+
+	// no request of a client is dispatched any more
+	if (gWaylandLooper->LockWithTimeout(1000000) != B_OK) {
+		fprintf(stderr, "wayland-server: at exit: the server stays unlocked\n");
+		return;
+	}
+	sFrozen = true;
+
+	// No window starts quitting from now on (QuitRequested() needs the
+	// server); those that did are waited for, three seconds each at most.
+	pthread_mutex_lock(&sQuittingLock);
+	std::vector<thread_id> quitting;
+	quitting.swap(sQuittingThreads);
+	pthread_mutex_unlock(&sQuittingLock);
+	for (thread_id thread: quitting) {
+		if (thread == find_thread(NULL))
+			continue;
+		status_t result;
+		wait_for_thread_etc(thread, B_RELATIVE_TIMEOUT, 3000000, &result);
+	}
+
+	// the windows of the server: their threads stop at their next message
+	if (be_app != NULL) {
+		BWindow *windows[64];
+		int32 count = 0;
+		for (int32 i = 0; count < 64; i++) {
+			BWindow *window = be_app->WindowAt(i);
+			if (window == NULL)
+				break;
+			windows[count++] = window;
+		}
+		for (int32 i = 0; i < count; i++) {
+			// Lock() checks that the window still exists first. A window
+			// that is quitting (its toplevel was destroyed just before the
+			// exit: a direct window waits for app_server to stop its
+			// connection first) holds its lock until it is gone; it has to
+			// be gone before libbe's statics are, or its last messages are
+			// deleted into a destroyed cache (vkcube, M1). Three seconds at
+			// most for a window that does not let go.
+			const bigtime_t until = system_time() + 3000000;
+			status_t status;
+			while ((status = windows[i]->LockWithTimeout(50000)) == B_TIMED_OUT
+				&& system_time() < until) {
+			}
+			if (status != B_OK)
+				continue;
+			if (!IsServerWindow(windows[i]))
+				windows[i]->Unlock();
+		}
+	}
+
+	// the application looper, when it is the server's
+	if (sOwnApplication && be_app != NULL)
+		be_app->LockWithTimeout(500000);
+}
+
+
 //#pragma mark - entry points
 
 _EXPORT uint32 wl_ips_version = 2;
@@ -186,6 +312,13 @@ extern "C" _EXPORT int wl_ips_client_connected(void **clientOut, void *clientDis
 		}
 		new Application(signature.String());
 		be_app->Run();
+		sOwnApplication = true;
+	}
+
+	static bool sFreezeRegistered = false;
+	if (!sFreezeRegistered) {
+		sFreezeRegistered = true;
+		atexit(FreezeAtExit);
 	}
 
 	fprintf(stderr, "wl_ips_client_connected\n");
@@ -195,6 +328,7 @@ extern "C" _EXPORT int wl_ips_client_connected(void **clientOut, void *clientDis
 		HaikuSeatGlobal *seat {};
 
 		Assert(HaikuShmGlobal::Create(sDisplay) != NULL);
+		Assert(HaikuAreaShmGlobal::Create(sDisplay) != NULL);
 		Assert(HaikuCompositorGlobal::Create(sDisplay) != NULL);
 		Assert(HaikuSubcompositorGlobal::Create(sDisplay) != NULL);
 		Assert(HaikuViewporterGlobal::Create(sDisplay) != NULL);
@@ -230,6 +364,23 @@ extern "C" _EXPORT int wl_ips_client_connected(void **clientOut, void *clientDis
 */
 }
 
+// The client whose libwayland-client display is display (the server
+// locked), for haiku_wl_direct_api(): NULL once it disconnected.
+struct wl_client *WaylandClientForDisplay(void *display)
+{
+	pthread_mutex_lock(&sClientsLock);
+	struct wl_client *client = NULL;
+	for (auto &entry: sClients) {
+		if (entry.second->display == display && entry.second->connected) {
+			client = entry.first;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&sClientsLock);
+	return client;
+}
+
+
 extern "C" _EXPORT void wl_ips_client_disconnected(void *client)
 {
 	// Called by libwayland-client's wl_display_disconnect() (air/OS) before it
@@ -249,6 +400,16 @@ extern "C" _EXPORT void wl_ips_client_disconnected(void *client)
 extern "C" _EXPORT int wl_ips_closure_send(void *clientIn, struct wl_closure *closure)
 {
 	struct wl_client *client = (struct wl_client*)clientIn;
+
+	// While the program exits the server stands still (FreezeAtExit()): a
+	// request sent then (a destructor's roundtrip) would never be answered,
+	// and its sender would wait forever. It fails instead, as with a
+	// compositor that went away: libwayland-client marks the display broken
+	// and the wait returns.
+	if (sFrozen) {
+		errno = EPIPE;
+		return -1;
+	}
 
 	if (true) {
 		BMessage msg(ServerHandler::closureSendMsg);
