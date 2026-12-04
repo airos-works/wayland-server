@@ -70,8 +70,10 @@ template<class Base>
 bool WaylandWindowT<Base>::QuitRequested()
 {
 	WaylandEnv vlEnv(this);
-	if (fToplevel == NULL)
+	if (fToplevel == NULL) {
+		WaylandWindowQuitting();
 		return true;
+	}
 	fToplevel->SendClose();
 	return false;
 }

@@ -36,6 +36,7 @@ bool WaylandPopupWindow::QuitRequested()
 	WaylandEnv vlEnv(this);
 	if (fPopup != NULL)
 		fPopup->SendPopupDone();
+	WaylandWindowQuitting();
 	return true;
 }
 

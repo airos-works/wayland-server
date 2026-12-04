@@ -31,6 +31,8 @@ public:
 
 // Whether the program is exiting (the server's loopers are held still).
 bool WaylandServerExiting();
+// A server window's thread is quitting (its QuitRequested() said yes).
+void WaylandWindowQuitting();
 // Whether a window is one of the server's (toplevel or popup).
 bool IsServerWindow(BWindow *window);
 
