@@ -21,7 +21,7 @@
 static void Assert(bool cond) {if (!cond) abort();}
 
 
-class WaylandWindow: public BWindow {
+class WaylandWindow: public BWindow, public WaylandServerWindowMark {
 private:
 	friend class HaikuXdgToplevel;
 	HaikuXdgToplevel *fToplevel;

@@ -19,3 +19,17 @@ public:
 
 extern ServerHandler gServerHandler;
 extern BMessenger gServerMessenger;
+
+
+class BWindow;
+
+// A mark on the server's own windows (toplevels and popups).
+class WaylandServerWindowMark {
+public:
+	virtual ~WaylandServerWindowMark() = default;
+};
+
+// Whether the program is exiting (the server's loopers are held still).
+bool WaylandServerExiting();
+// Whether a window is one of the server's (toplevel or popup).
+bool IsServerWindow(BWindow *window);

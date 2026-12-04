@@ -20,10 +20,12 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <map>
 #include <new>
 
 #include <Application.h>
+#include <Window.h>
 #include <String.h>
 #include <File.h>
 #include <OS.h>
@@ -113,6 +115,79 @@ void Application::MessageReceived(BMessage *msg)
 }
 
 
+//#pragma mark - exit
+
+/*	The server's loopers (the "wayland" looper, the windows, the application
+	looper when the server made it) live as long as the team: nothing quits
+	them, as a program that uses Wayland has no BApplication of its own to
+	end. When the program calls exit(), its main thread runs the destructors
+	of the libraries, libbe's among them (its list of loopers, its tokens,
+	its message ports), while those loopers go on taking messages: a looper
+	that wakes up then cannot lock itself and dispatches unlocked
+	("looper must be locked before proceeding", airos-works/haiku#291: 1 in
+	43 vkcube exits on the M1).
+
+	The first connection registers FreezeAtExit() with atexit(); it runs
+	before the destructors of the libraries loaded before it (libbe, this
+	one) and holds the server and its windows locked from then on, so that
+	none of their threads dispatches anything again: each waits for its lock
+	until the team is gone. Locks are taken with time limits (the order is
+	the one the server takes them in: the server, then a window), so a
+	thread that does not let go only leaves things as they were. */
+
+static bool sOwnApplication = false;
+static bool sExiting = false;
+
+
+bool WaylandServerExiting()
+{
+	return sExiting;
+}
+
+
+bool IsServerWindow(BWindow *window)
+{
+	return dynamic_cast<WaylandServerWindowMark*>(window) != NULL;
+}
+
+
+static void FreezeAtExit()
+{
+	sExiting = true;
+	if (gWaylandLooper == NULL)
+		return;
+
+	// no request of a client is dispatched any more
+	if (gWaylandLooper->LockWithTimeout(1000000) != B_OK) {
+		fprintf(stderr, "wayland-server: at exit: the server stays unlocked\n");
+		return;
+	}
+
+	// the windows of the server: their threads stop at their next message
+	if (be_app != NULL) {
+		BWindow *windows[64];
+		int32 count = 0;
+		for (int32 i = 0; count < 64; i++) {
+			BWindow *window = be_app->WindowAt(i);
+			if (window == NULL)
+				break;
+			windows[count++] = window;
+		}
+		for (int32 i = 0; i < count; i++) {
+			// Lock() checks that the window still exists first
+			if (windows[i]->LockWithTimeout(500000) != B_OK)
+				continue;
+			if (!IsServerWindow(windows[i]))
+				windows[i]->Unlock();
+		}
+	}
+
+	// the application looper, when it is the server's
+	if (sOwnApplication && be_app != NULL)
+		be_app->LockWithTimeout(500000);
+}
+
+
 //#pragma mark - entry points
 
 _EXPORT uint32 wl_ips_version = 2;
@@ -186,6 +261,13 @@ extern "C" _EXPORT int wl_ips_client_connected(void **clientOut, void *clientDis
 		}
 		new Application(signature.String());
 		be_app->Run();
+		sOwnApplication = true;
+	}
+
+	static bool sFreezeRegistered = false;
+	if (!sFreezeRegistered) {
+		sFreezeRegistered = true;
+		atexit(FreezeAtExit);
 	}
 
 	fprintf(stderr, "wl_ips_client_connected\n");

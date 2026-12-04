@@ -9,7 +9,7 @@
 #include <Screen.h>
 
 
-class WaylandPopupWindow: public BWindow {
+class WaylandPopupWindow: public BWindow, public WaylandServerWindowMark {
 private:
 	friend class HaikuXdgPopup;
 	HaikuXdgPopup *fPopup;
